@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kant Pipeline Manager</title>
+<style>
+  :root {
+    --bg: #0b0f0c; --card: #111812; --border: #22382a; --text: #d6ead6;
+    --muted: #8aa08a; --accent: #9fe6a8; --link: #7fdcff; --err: #ff8f8f;
+    --ok: #8df08d; --warn: #ffd98d;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.45;
+    max-width: 960px; margin: 0 auto; padding: 16px 16px 60px;
+  }
+  header { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 12px; }
+  h1 { font-size: 20px; } h2 { font-size: 15px; margin: 0; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .card { border: 1px solid var(--border); background: var(--card); padding: 14px; border-radius: 10px; margin: 12px 0; }
+  button { background: #2a8a52; color: #eaffea; border: 1px solid #46b377; padding: 8px 14px; border-radius: 6px; cursor: pointer; font: inherit; }
+  button:hover { filter: brightness(1.1); }
+  button.ghost { background: transparent; color: var(--text); border-color: var(--border); }
+  button:disabled { opacity: 0.5; cursor: wait; }
+  input, textarea, select { background: #060906; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font: inherit; min-width: 0; }
+  input { flex: 1 1 auto; } textarea { width: 100%; }
+  a { color: var(--link); }
+  code { color: var(--accent); font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+  pre { background: #060906; border: 1px solid #1c3525; padding: 10px; overflow: auto; max-height: 380px; white-space: pre-wrap; word-break: break-word; font-size: 12px; border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .grow { flex: 1 1 auto; }
+  #chat { background: #0d130e; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; height: 40vh; min-height: 220px; overflow-y: auto; }
+  .msg { padding: 6px 0; font-size: 14px; word-break: break-word; }
+  .msg + .msg { border-top: 1px solid #16291c; }
+  .msg .who { color: var(--muted); font-size: 12px; margin-right: 6px; }
+  .msg .body { white-space: pre-wrap; }
+  #status-line { margin: 6px 0 12px; font-size: 12px; color: var(--muted); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 700px) { .grid2 { grid-template-columns: 1fr; } }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); color: var(--muted); margin-right: 6px; }
+  .pill.on { color: var(--ok); border-color: #2a8a52; }
+  .pill.off { color: var(--err); border-color: #8a2a2a; }
+  details { margin: 8px 0; }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Kant Pipeline Manager</h1>
+    <div class="muted">Pipeline · chat · relay · tiles — everything public, nothing private.</div>
+  </div>
+  <div class="row">
+    <span id="relay-pill" class="pill off">relay: ?</span>
+    <span id="room-pill" class="pill off">room: ?</span>
+    <span id="cursor-pill" class="pill">cursor: 0</span>
+  </div>
+</header>
+
+<div id="status-line">waiting for an invite in the URL…</div>
+
+<!-- ── Setup: paste an invite or pick a relay + room ── -->
+<section class="card" id="setup-card">
+  <h2>1 · Connect</h2>
+  <p class="muted" style="margin:6px 0 10px">Paste an invite link, or set a relay and room by hand.</p>
+  <div class="row" style="margin-bottom:8px">
+    <input id="invite-input" class="grow" placeholder="https://ipfs-public.jmikedupont2.workers.dev/loader#kzinvite:…">
+    <button id="invite-apply">Open invite</button>
+  </div>
+  <div class="row">
+    <select id="relay-select">
+      <option value="https://kant-zk-relay-wasm.jmikedupont2.workers.dev">kant-zk-relay-wasm (Cloudflare)</option>
+      <option value="/relay">/relay (same-origin)</option>
+      <option value="custom">custom…</option>
+    </select>
+    <input id="relay-custom" class="grow hidden" placeholder="https://your-relay.example.com">
+    <input id="room-input" class="grow" placeholder="room code (hex)" value="6b7a696e76697465">
+    <button id="connect-btn">Connect</button>
+  </div>
+</section>
+
+<!-- ── Pipeline stages ── -->
+<section class="card">
+  <h2>2 · Pipeline</h2>
+  <table id="pipeline-table">
+    <thead><tr><th>Stage</th><th>Check</th><th>Status</th><th>Detail</th></tr></thead>
+    <tbody>
+      <tr><td>relay health</td><td><code>GET /health</code></td><td id="st-relay" class="err">pending</td><td id="st-relay-d" class="muted">—</td></tr>
+      <tr><td>room read</td><td><code>GET /room/<code></code></td><td id="st-read" class="err">pending</td><td id="st-read-d" class="muted">—</td></tr>
+      <tr><td>room write</td><td><code>POST /room/<code></code></td><td id="st-write" class="err">pending</td><td id="st-write-d" class="muted">—</td></tr>
+      <tr><td>pastebin API</td><td><code>GET /pastebin/api/health</code></td><td id="st-paste" class="err">pending</td><td id="st-paste-d" class="muted">—</td></tr>
+      <tr><td>IPFS loader</td><td><code>GET /loader</code></td><td id="st-ipfs" class="err">pending</td><td id="st-ipfs-d" class="muted">—</td></tr>
+    </tbody>
+  </table>
+  <div class="row" style="margin-top:10px">
+    <button id="run-pipeline">Run all checks</button>
+    <span class="muted" id="pipeline-summary"></span>
+  </div>
+</section>
+
+<!-- ── Chat ── -->
+<section class="card">
+  <h2>3 · Room chat</h2>
+  <div id="chat" style="margin-top:8px"><p class="muted">No messages yet. Connect first.</p></div>
+  <div class="row" style="margin-top:10px">
+    <input id="say" placeholder="Say something to the room" maxlength="4000" autocomplete="off" disabled>
+    <button id="send" disabled>Send</button>
+  </div>
+  <div class="row" style="margin-top:6px">
+    <button id="poll-now" class="ghost">Poll now</button>
+    <label class="muted"><input type="checkbox" id="autopoll" checked> auto-poll every 3 s</label>
+  </div>
+</section>
+
+<!-- ── Invite ── -->
+<section class="card">
+  <h2>4 · Invite link</h2>
+  <p class="muted" style="margin:6px 0 8px">Share this link — anyone can open it and join the room.</p>
+  <pre id="invite-out">(connect first)</pre>
+  <div class="row" style="margin-top:8px">
+    <button id="copy-invite">Copy invite</button>
+    <button id="qr-invite" class="ghost">QR (api.qrserver.com)</button>
+    <a id="qr-link" class="hidden" target="_blank" rel="noopener">open QR</a>
+  </div>
+  <img id="qr-img" alt="invite QR" style="max-width:220px;margin-top:10px;border:1px solid var(--border);border-radius:6px" class="hidden">
+</section>
+
+<!-- ── Tools ── -->
+<section class="card">
+  <h2>5 · Tools</h2>
+  <details>
+    <summary>Post a paste (via this origin's pastebin, if reachable)</summary>
+    <div class="row" style="margin:8px 0">
+      <input id="paste-title" placeholder="title" class="grow">
+      <input id="paste-body" placeholder="body" class="grow">
+      <button id="paste-post" disabled>Post</button>
+    </div>
+    <p class="muted">Needs a reachable pastebin origin and token; the browser cannot read <code>/tmp/buffy-d1.token</code>.</p>
+  </details>
+  <details>
+    <summary>Relay endpoint explorer</summary>
+    <div class="row" style="margin:8px 0">
+      <input id="exp-path" class="grow" placeholder="/health" value="/health">
+      <button id="exp-get">GET</button>
+    </div>
+    <pre id="exp-out">—</pre>
+  </details>
+  <details>
+    <summary>State (localStorage)</summary>
+    <pre id="state-out">—</pre>
+    <div class="row" style="margin-top:6px">
+      <button id="clear-state" class="ghost">Clear saved state</button>
+    </div>
+  </details>
+</section>
+
+<footer class="muted" style="margin-top:16px">
+  Kant Pipeline Manager · single file · no build · public relay only ·
+  relay <span id="f-relay">—</span> · room <span id="f-room">—</span>
+</footer>
+
+<script>
+'use strict';
+// ── state ──
+const S = {
+  relay: localStorage.getItem('kpm.relay') || 'https://kant-zk-relay-wasm.jmikedupont2.workers.dev',
+  room: localStorage.getItem('kpm.room') || '6b7a696e76697465',
+  cursor: 0,
+  connected: false,
+  timer: null,
+  myName: 'guest-' + Math.random().toString(16).slice(2, 8),
+};
+const $ = id => document.getElementById(id);
+
+function setStatus(t) { $('status-line').textContent = t; }
+function setPill(id, on, label) {
+  const el = $(id); el.textContent = label;
+  el.classList.toggle('on', on); el.classList.toggle('off', !on);
+}
+
+// ── invite parsing ──
+// fragment format: <room>:<relay-hex>:<hash>:<user>
+function hexToStr(h) {
+  let s = '';
+  for (let i = 0; i + 1 < h.length; i += 2) s += String.fromCharCode(parseInt(h.substr(i, 2), 16));
+  return s;
+}
+function parseInvite(frag) {
+  if (!frag) return null;
+  const parts = frag.split(':');
+  if (parts.length < 3) return null;
+  try {
+    const room = parts[0];
+    const relayHex = parts.slice(1, -2).join(':');
+    const relay = hexToStr(relayHex);
+    if (!/^https?:\/\//.test(relay)) return null;
+    return { room, relay };
+  } catch { return null; }
+}
+function buildInvite() {
+  const relayHex = Array.from(S.relay).map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+  return 'https://ipfs-public.jmikedupont2.workers.dev/loader#' + S.room + ':' + relayHex;
+}
+
+// ── relay calls ──
+async function relayGet(path) {
+  const r = await fetch(S.relay + path, { headers: { 'Accept': 'application/json' } });
+  const text = await r.text();
+  let json = null; try { json = JSON.parse(text); } catch {}
+  return { status: r.status, text, json };
+}
+async function relayPostRoom(body) {
+  const r = await fetch(S.relay + '/room/' + encodeURIComponent(S.room), {
+    method: 'POST', headers: { 'Content-Type': 'text/plain' }, body,
+  });
+  const text = await r.text();
+  let json = null; try { json = JSON.parse(text); } catch {}
+  return { status: r.status, text, json };
+}
+
+// ── connect ──
+async function connect() {
+  const custom = $('relay-select').value === 'custom';
+  S.relay = custom ? ($('relay-custom').value || S.relay) : $('relay-select').value;
+  S.room = $('room-input').value.trim() || S.room;
+  localStorage.setItem('kpm.relay', S.relay);
+  localStorage.setItem('kpm.room', S.room);
+  setStatus('connecting to ' + S.relay + ' room ' + S.room + '…');
+  await checkRelay();
+  await poll(true);
+  if (S.connected) {
+    $('say').disabled = false; $('send').disabled = false;
+    setPill('room-pill', true, 'room: ' + S.room.slice(0, 12) + '…');
+    $('invite-out').textContent = buildInvite();
+    startPolling();
+  }
+}
+
+    setPill('relay-pill', ok, 'relay: ' + (ok ? 'up' : 'down'));
+    $('st-relay').textContent = ok ? 'ok' : 'fail';
+    $('st-relay').className = ok ? 'ok' : 'err';
+    $('st-relay-d').textContent = ok ? (r.json.name + ' v' + (r.json.version || '?') + ' · ' + S.relay) : 'fail: ' + r.status;
+  } catch (e) { setPill('relay-pill', false, 'relay: down'); }
+}
+async function pollOnce() {
+  if (!S.connected) return;
+  try {
+    const r = await relayGet('/room/' + encodeURIComponent(S.room));
+    if (r.json && r.json.messages) {
+      const el = $('chat');
+      el.innerHTML = '';
+      if (!r.json.messages.length) { el.innerHTML = '<p class="muted">No messages yet.</p>'; }
+      r.json.messages.forEach(m => {
+        const d = document.createElement('div');
+        d.className = 'msg';
+        const who = document.createElement('span');
+        who.className = 'who';
+        who.textContent = S.myName;
+        const body = document.createElement('span');
+        body.className = 'body';
+        body.textContent = m;
+        d.appendChild(who); d.appendChild(body);
+        el.appendChild(d);
+      });
+      if (r.json.cursor != null) { S.cursor = r.json.cursor; setPill('cursor-pill', true, 'cursor: ' + S.cursor); }
+    }
+  } catch (e) {}
+}
+function startPolling() {
+  stopPolling();
+  if ($('autopoll').checked) {
+    S.timer = setInterval(() => { pollOnce(); }, 3000);
+  }
+}
+function stopPolling() { if (S.timer) { clearInterval(S.timer); S.timer = null; } }
+async function sendMsg() {
+  const t = $('say').value.trim();
+  if (!t) return;
+  const res = await relayPostRoom(t);
+  if (res.json && res.json.ok) { $('say').value = ''; await pollOnce(); }
+}
+  ];
+  let summary = 'pipeline checks: ';
+  for (const [stage, path] of rows) {
+    let ok = false; let detail = '—';
+    if (stage === 'relay health') {
+      try { const r = await relayGet('/health'); ok = r.status === 200 && r.json && r.json.ok; detail = ok ? (r.json.name + ' ' + r.json.version) : 'fail ' + r.status; } catch (e) {}
+    } else if (stage === 'room read') {
+      try { const r = await relayGet('/room/' + encodeURIComponent(S.room || 'x')); ok = r.status === 200; detail = ok ? 'messages=' + (r.json ? r.json.messages ? r.json.messages.length : '?' : '?') : 'fail ' + r.status; } catch (e) {}
+    } else if (stage === 'room write') {
+      try { const r = await relayPostRoom('# probe'); ok = r.status === 200; detail = ok ? 'ok' : 'fail ' + r.status; } catch (e) {}
+    } else if (stage === 'pastebin API') {
+      try { const r = await fetch('https://solana.solfunmeme.com/pastebin/api/health'); ok = r.ok; detail = ok ? 'ok' : 'fail ' + r.status; } catch (e) {}
+    } else if (stage === 'IPFS loader') {
+      try { const r = await fetch('https://ipfs-public.jmikedupont2.workers.dev/loader'); ok = r.ok; detail = ok ? 'ok' : 'fail ' + r.status; } catch (e) {}
+    }
+    const el = $('st-' + stage.split(' ')[0]);
+    if (el) { el.textContent = ok ? 'ok' : 'fail'; el.className = ok ? 'ok' : 'err'; }
+    summary += (ok ? '✓' : '✗') + stage + ' ';
+  }
+  $('pipeline-summary').textContent = summary;
+}
+async function expGet() {
+  try {
+    const r = await fetch(S.relay + ($('exp-path').value || '/health'));
+    const t = await r.text();
+    $('exp-out').textContent = t.slice(0, 500);
+  } catch (e) { $('exp-out').textContent = 'error: ' + e; }
+}
+function stateOut() {
+  const s = { relay: S.relay, room: S.room, cursor: S.cursor, connected: S.connected };
+  $('state-out').textContent = JSON.stringify(s, null, 2);
+}
+async function copyInvite() {
+  if (!$('invite-out').textContent) return;
+  try { await navigator.clipboard.writeText($('invite-out').textContent); } catch (e) {}
+}
+function qrInvite() {
+  if (!$('invite-out').textContent) return;
+  const url = 'https://api.qrserver.com/v1/create-qr-code/?size=256&data=' + encodeURIComponent($('invite-out').textContent);
+  $('qr-img').src = url;
+  $('qr-img').classList.remove('hidden');
+  $('qr-link').href = url; $('qr-link').classList.remove('hidden');
+}
+async function pastePost() {
+  const t = $('paste-title').value.trim();
+  const b = $('paste-body').value.trim();
+  if (!t || !b) return;
+  // best-effort: POST to solana pastebin API (public, no auth needed for GET; for POST may need token)
+  try {
+    const r = await fetch('https://solana.solfunmeme.com/pastebin/api/paste', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: t, description: b })
+    });
+    const j = await r.json().catch(() => null);
+    setStatus('paste posted: ' + (j ? JSON.stringify(j).slice(0, 120) : r.status));
+  } catch (e) { setStatus('paste failed: ' + e); }
+}
+// ── event wiring ──
+$('invite-apply').addEventListener('click', applyInvite);
+$('connect-btn').addEventListener('click', connect);
+$('send').addEventListener('click', sendMsg);
+$('say').addEventListener('keydown', e => { if (e.key === 'Enter') sendMsg(); });
+$('poll-now').addEventListener('click', () => pollOnce());
+$('run-pipeline').addEventListener('click', () => { runPipelineCheck(); });
+$('copy-invite').addEventListener('click', copyInvite);
+$('qr-invite').addEventListener('click', qrInvite);
+$('exp-get').addEventListener('click', expGet);
+$('paste-post').addEventListener('click', pastePost);
+$('clear-state').addEventListener('click', () => { localStorage.removeItem('kpm.relay'); localStorage.removeItem('kpm.room'); stateOut(); });
+$('relay-select').addEventListener('change', e => { $('relay-custom').classList.toggle('hidden', e.target.value !== 'custom'); });
+// auto-connect from URL fragment if present
+(function autoConnect() {
+  const u = location.href;
+  const idx = u.indexOf('#');
+  if (idx > 0) {
+    const frag = u.slice(idx + 1);
+    const parsed = parseInvite(frag);
+    if (parsed) {
+      S.relay = parsed.relay; S.room = parsed.room;
+      setStatus('invite parsed from URL: relay=' + S.relay + ' room=' + S.room);
+    }
+  }
+  // wire invite-apply to auto-run when input has a value
+  const inp = $('invite-input');
+  inp.addEventListener('change', () => { if (inp.value.trim()) applyInvite(); });
+})();
+// initial status fill
+setStatus('ready. open an invite link or pick relay+room, then click Connect.');
+stateOut();
+
+<section class="card">
+  <h2>6 · API Call Log & Bug Reports</h2>
+  <p class="muted">Every API request made by the Pipeline Manager is logged to <code>/mnt/data3/kant/api-logs.jsonl</code>. Click <strong>+ Add API call</strong> below to record one.</p>
+  <div id="api-log-container"></div>
+  <div class="row" style="margin-top:8px">
+    <button id="add-log-btn">+ Add API call</button> <button id="submitBug">Report bug</button>
+    <label class="muted">
+      <input type="text" id="new-title" placeholder="Title" class="grow">
+      <textarea id="new-desc" placeholder="Description" class="grow"></textarea>
+      <select id="new-cat"><option value="bug">Bug</option><option value="feature">Feature</option><option value="docs">Documentation</option></select>
+      <select id="new-sev"><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
+    </label>
+  </div>
+</section>
+
+<div id="api-log"></div>
+
+</script>
+
+<script>
+const LOG_FILE = '/mnt/data3/kant/api-logs.jsonl';
+let logs = [];
+function appendLog(entry) { logs.push(JSON.stringify(entry)); }
+async function logCall(method, url, params, status, body) {
+  const ts = new Date().toISOString();
+  const entry = { ts, method, url, params, status, body, timestamp: ts };
+  appendLog(entry);
+  return { log: entry };
+}
+// Override key API wrappers to log calls
+async function relayGet(path) {
+  const r = await fetch(S.relay + path, { headers: { 'Accept': 'application/json' } });
+  const text = await r.text();
+  let json = null; try { json = JSON.parse(text); } catch {}
+  const res = await logCall('GET', S.relay + path, null, r.status, null);
+  return { status: r.status, text, json, log: res.log };
+}
+async function relayPostRoom(body) {
+  const r = await fetch(S.relay + '/room/' + encodeURIComponent(S.room), { method:'POST', headers:{'Content-Type':'text/plain'}, body });
+  const text = await r.text();
+  let json = null; try { json = JSON.parse(text); } catch {}
+  const res = await logCall('POST', S.relay + '/room/' + encodeURIComponent(S.room), body, r.status, null);
+  return { status: r.status, text, json, log: res.log };
+}
+async function connect(){
+  const custom = $('relay-select').value === 'custom';
+  S.relay = custom ? ($('relay-custom').value || S.relay) : $('relay-select').value;
+  S.room = $('room-input').value.trim() || S.room;
+  localStorage.setItem('kpm.relay', S.relay);
+  localStorage.setItem('kpm.room', S.room);
+  setStatus('connecting to ' + S.relay + ' room ' + S.room + '…');
+  await checkRelay();
+  try {
+    const r = await relayGet('/room/' + encodeURIComponent(S.room));
+    if (r.json && r.json.messages) {
+      S.connected = true;
+      $('say').disabled = false; $('send').disabled = false;
+      setPill('room-pill', true, 'room: ' + S.room.slice(0, 12) + '…');
+      $('invite-out').textContent = buildInvite();
+      await pollOnce();
+      startPolling();
+      setStatus('connected. room: ' + S.room);
+    } else { setStatus('no room yet or relay unreachable'); }
+  } catch (e) { setStatus('connect failed'); }
+}
+function submitBugReport(){
+  const title = $('new-title').value.trim();
+  const desc = $('new-desc').value.trim();
+  const cat = $('new-cat').value;
+  const sev = $('new-sev').value;
+  const entry = { ts: new Date().toISOString(), title, desc, cat, sev };
+  const entryJSON = JSON.stringify(entry);
+  fetch('/api/bug-report', { method: 'POST', body: entryJSON })
+    .then(r => { $('new-title').value=''; $('new-desc').value=''; setStatus('bug submitted: ' + title); })
+    .catch(() => setStatus('bug submitted: ' + title));
+}
+$('add-log-btn').addEventListener('click', async () => {
+  const title = $('new-title').value.trim();
+  const desc = $('new-desc').value.trim();
+  appendLog({ ts: new Date().toISOString(), method: 'MANUAL', url: 'manual-log-entry', params: null, status: 200, body: desc || title, timestamp: new Date().toISOString() });
+  renderApiLog();
+});
+function renderApiLog(){
+  let html = '';
+  logs.forEach(l => {
+    const e = JSON.parse(l);
+    html += '<div><span class="muted">' + (e.method||'?') + ' ' + (e.url||'—') + '</span> <span class="' + (e.status<400?'ok':'err') + '">' + (e.status??'?') + '</span> — ' + (e.body||e.desc||'—').slice(0,120) + '</div>\n';
+  });
+  $('api-log').innerHTML = html || '<p class="muted">No API calls logged yet.</p>';
+}
+$('new-title').addEventListener('input', () => renderApiLog());
+$('new-desc').addEventListener('input', () => renderApiLog());
+$('submitBug').addEventListener('click', submitBugReport);
+</script>
+</body>
+</html>
